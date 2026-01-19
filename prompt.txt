@@ -1,0 +1,20 @@
+the script create-usb-autoinstall.sh creates a unattended usb for a linux server install.
+Can we create a executable file that opens a gui where you can select the usb and the iso file and perform all the actions in the script.
+Make it flexible so you are able to add other packages to the insallation create input for the ssh user and password and encrypt the ssh password as required.
+
+
+something is going wrong. the origional create-usb-autoinstallsh.sh file created multiple partitions on the usb that were also in the iso file. the new create-usb-autoinstall does not create the partitions from the iso to the usb. it should take much more time to write the iso to the usb.
+
+
+
+i tested, the iso is written to the usb, but execution status does not show this step is sucessful. I think unmounting the usb doesn´t work sice this was the latest added feature. make output of the check for writing the iso bevore unmounting the usb and fix the unmount of the usb.
+Securit13!
+
+
+
+iḿ not seeing the output of the sync step because of a thread blocking problem. In your current code, the system("sync") call is a synchronous (blocking) operation. Even though you defined the sync_thread, you aren't actually starting the thread's execution in parallel with the sync command—you are creating it and then immediately blocking the main thread with the system() call before the OS has a chance to properly schedule the background thread.
+
+Furthermore, sync in Linux is an "all or nothing" command. It flushes all file system buffers to disk. On a slow USB drive, this command can hang for a long time without returning, and if the CPU is heavily tasked with I/O, your background thread might not get the cycles it needs to print the dots.
+The Solution: Start the Thread Properly
+
+To ensure the dots appear while the sync is happening, you should ensure the thread is initialized and running before you hit the blocking system() call.

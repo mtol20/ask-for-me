@@ -1,0 +1,45 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Run USB Autoinstall (Console Output)",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "/home/martin/Downloads/unattended/create-usb-autoinstall",
+            "args": [],
+            "stopAtEntry": false,
+            "cwd": "/home/martin/Downloads/unattended",
+            "environment": [],
+            "externalConsole": false,
+            "MIMode": "gdb",
+            "setupCommands": [
+                {
+                    "description": "Enable pretty-printing for gdb",
+                    "text": "-enable-pretty-printing",
+                    "ignoreFailures": true
+                }
+            ],
+            "preLaunchTask": "Run USB Autoinstall Application",
+            "postDebugTask": ""
+        },
+        {
+            "name": "Run with GDB (Debug Mode)",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "/home/martin/Downloads/unattended/create-usb-autoinstall",
+            "args": [],
+            "stopAtEntry": false,
+            "cwd": "/home/martin/Downloads/unattended",
+            "environment": [],
+            "externalConsole": true,
+            "MIMode": "gdb",
+            "setupCommands": [
+                {
+                    "description": "Enable pretty-printing for gdb",
+                    "text": "-enable-pretty-printing",
+                    "ignoreFailures": true
+                }
+            ]
+        }
+    ]
+}

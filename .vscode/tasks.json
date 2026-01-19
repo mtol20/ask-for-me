@@ -1,0 +1,35 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Run USB Autoinstall Application",
+            "type": "shell",
+            "command": "/home/martin/Downloads/unattended/create-usb-autoinstall",
+            "group": {
+                "kind": "test",
+                "isDefault": true
+            },
+            "presentation": {
+                "echo": true,
+                "reveal": "always",
+                "focus": true,
+                "panel": "new"
+            },
+            "problemMatcher": []
+        },
+        {
+            "label": "Run with Debug Output",
+            "type": "shell",
+            "command": "/home/martin/Downloads/unattended/create-usb-autoinstall 2>&1",
+            "group": {
+                "kind": "test"
+            },
+            "presentation": {
+                "echo": true,
+                "reveal": "always",
+                "focus": true,
+                "panel": "new"
+            }
+        }
+    ]
+}
