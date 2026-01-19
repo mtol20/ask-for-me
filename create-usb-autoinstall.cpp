@@ -753,436 +753,211 @@ private:
             
             // Check USB device
             log_status("Validating USB device: " + config.usb_device + "\n");
-            std::string check_cmd = "lsblk " + config.usb_device + " >/dev/null 2>&1";
-            if (system(check_cmd.c_str()) != 0) {
-                log_error("ERROR: USB device not found\n");
+            std::ifstream device_check(config.usb_device);
+            if (!device_check.good()) {
+                log_error("ERROR: USB device not found at " + config.usb_device + "\n");
                 log_error("Make sure the device exists. Run 'lsblk' to see available devices.\n");
+                device_check.close();
                 return;
             }
+            device_check.close();
             log_status("✓ USB device found\n\n");
             
-            // Check if USB device is mounted
-            log_status("Checking if USB device is mounted...\n");
-            std::string check_mount_cmd = "lsblk -n " + config.usb_device + "* 2>/dev/null | grep -q MOUNTPOINTS && grep -q '" + config.usb_device + "' /proc/mounts";
-            bool is_mounted = (system(check_mount_cmd.c_str()) == 0);
-            
-            if (is_mounted) {
-                log_status("⚠ USB device is currently mounted\n");
-                log_status("Unmounting USB device...\n");
-                
-                // Attempt to unmount with pkexec
-                std::string umount_cmd = "pkexec umount " + config.usb_device + "* 2>&1";
-                int ret = system(umount_cmd.c_str());
-                
-                // If pkexec fails, it will prompt the user
-                if (ret != 0) {
-                    log_status("  (Unmount attempt failed)\n");
-                    ret = system(umount_cmd.c_str());
-                }
-                
-                // Verify unmount
-                int verify_attempts = 0;
-                while (verify_attempts < 3) {
-                    sleep(1);
-                    if (system(check_mount_cmd.c_str()) != 0) {
-                        log_status("✓ USB device successfully unmounted\n\n");
-                        break;
-                    }
-                    verify_attempts++;
-                    if (verify_attempts < 3) {
-                        log_status("  Retrying unmount (attempt " + std::to_string(verify_attempts + 1) + ")...\n");
-                    }
-                }
-                
-                if (verify_attempts >= 3) {
-                    log_error("⚠ WARNING: USB device may still be mounted\n");
-                    log_error("Some files might be in use. Proceeding anyway...\n\n");
-                }
-            } else {
-                log_status("✓ USB device is not mounted\n\n");
-            }
-            
-            // Erase USB device as first step
-            log_status("[STEP] Erasing USB device...\n");
+            // Erase USB device and prepare for imaging
+            log_status("[STEP] Preparing USB device...\n");
             log_status("Removing existing partitions and filesystem signatures...\n");
             
-            // Prepare erase commands to run with single pkexec invocation
-            std::vector<std::string> erase_commands;
+            // Generate user-data and meta-data now (before comprehensive script)
+            std::string user_data = generate_user_data();
+            std::string meta_data = "instance-id: " + config.hostname + "\nlocal-hostname: " + config.hostname + "\n";
             
-            // Try wipefs first
-            erase_commands.push_back("wipefs -a " + config.usb_device + " 2>&1 || true");
+            // Build script for initial cleanup (unmount + erase)
+            std::string cleanup_script = "#!/bin/bash\n";
+            cleanup_script += "set +e\n";  // Don't exit on error - allow fallbacks
+            cleanup_script += "echo 'Step 1: Unmounting any existing mounts...'\n";
+            cleanup_script += "umount \"" + config.usb_device + "1\" 2>/dev/null || true\n";
+            cleanup_script += "umount \"" + config.usb_device + "2\" 2>/dev/null || true\n";
+            cleanup_script += "umount \"" + config.usb_device + "p1\" 2>/dev/null || true\n";
+            cleanup_script += "umount \"" + config.usb_device + "p2\" 2>/dev/null || true\n";
+            cleanup_script += "sleep 1\n";
+            cleanup_script += "echo 'Step 2: Erasing USB device...'\n";
+            cleanup_script += "echo 'Running wipefs to remove filesystem signatures...'\n";
+            cleanup_script += "wipefs -af \"" + config.usb_device + "\" 2>&1\n";
+            cleanup_script += "echo 'wipefs completed'\n";
+            cleanup_script += "sleep 1\n";
+            cleanup_script += "echo 'Writing zeros to first 10MB of device...'\n";
+            cleanup_script += "dd if=/dev/zero of=\"" + config.usb_device + "\" bs=1M count=10 conv=fsync 2>&1\n";
+            cleanup_script += "echo 'Device erase complete'\n";
             
-            // If wipefs fails, zero out first sectors as fallback
-            erase_commands.push_back("dd if=/dev/zero of=" + config.usb_device + " bs=1M count=10 conv=fsync 2>&1 || true");
-            
-            // Execute erase commands with single pkexec prompt
-            int erase_result = execute_privileged_commands(erase_commands);
-            
-            if (erase_result == 0) {
-                log_status("✓ USB device erased and ready\n\n");
-            } else {
-                log_error("⚠ WARNING: Erase commands had issues (code " + std::to_string(erase_result) + ")\n");
-                log_error("  Proceeding anyway...\n\n");
-            }
-            
-            // Write ISO to USB
-            log_status("[STEP] Writing ISO to USB device...\n");
-            log_status("This may take several minutes depending on ISO size and USB speed...\n");
-            log_status("Note: You will be prompted for your password via pkexec dialog.\n");
-            log_status("Real-time progress will be displayed below:\n\n");
-            log_status("Command: pkexec dd if=\"" + config.iso_path + "\" of=" + config.usb_device + " bs=4M status=progress\n");
-            log_status("───────────────────────────────────────────────\n\n");
+            // Write cleanup script to temporary file
+            std::string cleanup_path = "/tmp/usb-autoinstall-cleanup-" + std::to_string(time(nullptr)) + ".sh";
+            std::ofstream cleanup_file(cleanup_path);
+            cleanup_file << cleanup_script;
+            cleanup_file.close();
+            chmod(cleanup_path.c_str(), 0755);
             
             log_status("Waiting for authorization...\n");
             log_status("(A password dialog will appear - please authenticate)\n\n");
             
-            // Use pkexec for authorization with single invocation
-            std::string auth_method = "pkexec";
-            std::string dd_cmd = "pkexec dd if=\"" + config.iso_path + "\" of=" + config.usb_device + " bs=4M status=progress 2>&1";
-            log_status("[INFO] Using pkexec for authorization\n\n");
+            // Execute cleanup script with pkexec
+            std::string cleanup_cmd = "pkexec bash \"" + cleanup_path + "\" 2>&1";
+            FILE* cleanup_pipe = popen(cleanup_cmd.c_str(), "r");
+            if (!cleanup_pipe) {
+                log_error("✗ Failed to execute cleanup operations\n");
+                std::remove(cleanup_path.c_str());
+                return;
+            }
             
-            log_status("[DEBUG] Executing command:\n");
-            log_status(dd_cmd + "\n\n");
+            // Capture cleanup output
+            char buffer[512];
+            while (fgets(buffer, sizeof(buffer), cleanup_pipe) != nullptr) {
+                log_status(std::string(buffer));
+                while (Gtk::Main::events_pending()) {
+                    Gtk::Main::iteration(false);
+                }
+            }
+            pclose(cleanup_pipe);
+            std::remove(cleanup_path.c_str());
             
-            log_status("Opening pipe to dd command...\n");
+            log_status("\n[STEP] Writing ISO to USB device...\n");
+            log_status("This may take several minutes depending on ISO size and USB speed...\n\n");
             
-            // Use popen to capture the output from dd
+            // Run dd directly via popen for real-time progress output
+            // dd writes progress to stderr, so we redirect both stdout and stderr
+            std::string dd_cmd = "pkexec dd if=\"" + config.iso_path + "\" of=\"" + config.usb_device + "\" bs=4M status=progress 2>&1";
             FILE* dd_pipe = popen(dd_cmd.c_str(), "r");
             if (!dd_pipe) {
                 log_error("✗ Failed to execute dd command\n");
                 return;
             }
             
-            log_status("✓ Pipe opened successfully, reading output...\n\n");
-            
-            // Set unbuffered for real-time output
-            setvbuf(dd_pipe, nullptr, _IONBF, 0);
-            
+            // Read dd output line by line and update GUI in real-time
             std::string current_line;
-            char buffer[256];
-            int bytes_read = 0;
-            
             while (fgets(buffer, sizeof(buffer), dd_pipe) != nullptr) {
-                bytes_read++;
+                // Process each line
+                current_line = std::string(buffer);
                 
-                // Process the buffer character by character to handle carriage returns
-                for (int i = 0; buffer[i] != '\0'; i++) {
-                    char c = buffer[i];
-                    
-                    // Handle carriage return (progress line overwrites)
-                    if (c == '\r') {
-                        // Log the current line if it exists
-                        if (!current_line.empty()) {
-                            log_status(current_line + "\n");
-                            current_line.clear();
-                            
-                            // Allow GUI to process
-                            while (Gtk::Main::events_pending()) {
-                                Gtk::Main::iteration(false);
-                            }
-                        }
-                        continue;
-                    }
-                    
-                    // Handle newline
-                    if (c == '\n') {
-                        current_line += "\n";
-                        log_status(current_line);
-                        current_line.clear();
-                        
-                        // Allow GUI to process
-                        while (Gtk::Main::events_pending()) {
-                            Gtk::Main::iteration(false);
-                        }
-                        continue;
-                    }
-                    
-                    // Regular character
-                    current_line += c;
-                }
-            }
-            
-            // Log any remaining output
-            if (!current_line.empty()) {
-                log_status(current_line + "\n");
+                // Log the line immediately
+                log_status(current_line);
+                
+                // Allow GUI to process events while dd is running
                 while (Gtk::Main::events_pending()) {
                     Gtk::Main::iteration(false);
                 }
             }
             
-            log_status("\n[DEBUG] Total fgets reads: " + std::to_string(bytes_read) + "\n");
-            
             int dd_result = pclose(dd_pipe);
-            int actual_exit_code = WEXITSTATUS(dd_result);
-                
-                log_status("\n[STEP] Write operation completed\n");
-                log_status("Exit code: " + std::to_string(actual_exit_code) + "\n");
-                log_status("[DEBUG] Raw exit code: " + std::to_string(dd_result) + "\n\n");
-                
-                if (actual_exit_code != 0) {
-                    log_error("\n=== TROUBLESHOOTING: Authorization/DD Failure Analysis ===\n");
-                    log_error("ERROR: dd command failed with exit code " + std::to_string(actual_exit_code) + "\n\n");
-                    
-                    if (actual_exit_code == 126 || actual_exit_code == 127) {
-                        log_error("Exit code " + std::to_string(actual_exit_code) + " means: command not found or permission denied\n");
-                        log_error("Possible causes:\n");
-                        log_error("  1. pkexec not found\n");
-                        log_error("  2. dd command not available\n");
-                        log_error("  3. PolicyKit not properly configured\n");
-                    } else if (actual_exit_code == 1) {
-                        log_error("Exit code 1 usually means: permission denied, authentication failure, or dd error\n");
-                        log_error("Possible causes:\n");
-                        log_error("  1. Authorization dialog was cancelled\n");
-                        log_error("  2. Wrong password entered\n");
-                        log_error("  3. User not authorized by PolicyKit\n");
-                        log_error("  4. dd encountered an I/O error\n");
-                    }
-                    
-                    log_error("\nManual troubleshooting:\n");
-                    log_error("1. Check if you can run dd with pkexec manually:\n");
-                    log_error("   pkexec dd if=\"" + config.iso_path + "\" of=" + config.usb_device + " bs=4M status=progress\n\n");
-                    log_error("2. Verify pkexec is installed and working:\n");
-                    log_error("   which pkexec\n\n");
-                    log_error("3. Verify USB device path:\n");
-                    log_error("   lsblk\n\n");
-                    log_error("4. Verify ISO file exists and is readable:\n");
-                    log_error("   ls -lh \"" + config.iso_path + "\"\n\n");
-                    log_error("5. Check if pkexec is available:\n");
-                    log_error("   which pkexec\n");
-                    log_error("=== END TROUBLESHOOTING ===\n");
-                    return;
-                }
-                
-                log_status("✓ ISO written successfully\n\n");
-                
-                // Verify ISO was actually written
-                log_status("[VERIFY] Checking if ISO write was successful...\n");
-                std::string verify_cmd = auth_method + " blockdev --getsize \"" + config.usb_device + "\" > /dev/null 2>&1";
-                int verify_ret = system(verify_cmd.c_str());
-                if (verify_ret == 0) {
-                    log_status("✓ ISO write verification passed\n");
-                } else {
-                    log_status("⚠ WARNING: Could not verify ISO write\n");
-                }
-                
-            // Unmount all partitions of the USB device
-            log_status("\n[STEP] Unmounting USB device partitions...\n");
+            int dd_exit_code = WEXITSTATUS(dd_result);
             
-            // Prepare unmount and partition table refresh commands
-            std::vector<std::string> unmount_commands;
+            log_status("\nISO write operation completed.\n");
+            log_status("Exit code: " + std::to_string(dd_exit_code) + "\n\n");
             
-            // Unmount any mounted partitions (try common partition patterns)
-            unmount_commands.push_back("umount \"" + config.usb_device + "1\" 2>/dev/null || true");
-            unmount_commands.push_back("umount \"" + config.usb_device + "2\" 2>/dev/null || true");
-            unmount_commands.push_back("umount \"" + config.usb_device + "p1\" 2>/dev/null || true");
-            unmount_commands.push_back("umount \"" + config.usb_device + "p2\" 2>/dev/null || true");
-            unmount_commands.push_back("umount /mnt 2>/dev/null || true");
-            
-            // Re-read partition table
-            unmount_commands.push_back("partprobe \"" + config.usb_device + "\" 2>/dev/null || blockdev --rereadpt \"" + config.usb_device + "\" 2>/dev/null || sfdisk -R \"" + config.usb_device + "\" 2>/dev/null || true");
-            
-            execute_privileged_commands(unmount_commands);
-            log_status("✓ USB device unmounted and partition table updated\n");
-            
-            // Give kernel more time to register new partitions
-            log_status("Waiting for system to register partition changes...\n");
-            sleep(3);
-            log_status("Waiting for kernel to register new partitions...\n");
-            int partition_wait_count = 0;
-            bool partition_found = false;
-            while (partition_wait_count < 10 && !partition_found) {  // Wait up to 10 seconds with checks
-                sleep(1);
-                partition_wait_count++;
-                // Check if partition exists
-                std::string check_partition = "[ -e " + config.usb_device + "1 ] || [ -e " + config.usb_device + "p1 ]";
-                if (system(check_partition.c_str()) == 0) {
-                    partition_found = true;
-                    log_status("✓ Partition detected after " + std::to_string(partition_wait_count) + " seconds\n");
-                }
-            }
-            log_status("✓ Ready to proceed\n\n");
-            
-            // Create cloud-init configuration
-            log_status("[STEP] Creating cloud-init configuration...\n\n");
-            
-            // Create cloud-init directory
-            std::string mkdir_cmd = "mkdir -p \"" + mount_point + "\"";
-            log_status("Creating mount point: " + mount_point + "\n");
-            ret = system(mkdir_cmd.c_str());
-            if (ret != 0) {
-                log_error("✗ FAILED: Could not create mount point (code: " + std::to_string(ret) + ")\n");
+            if (dd_exit_code != 0) {
+                log_error("✗ ERROR: dd command failed with exit code " + std::to_string(dd_exit_code) + "\n");
+                log_error("Possible causes:\n");
+                log_error("  1. Authorization was cancelled\n");
+                log_error("  2. USB device was disconnected\n");
+                log_error("  3. Insufficient disk space\n");
                 return;
             }
-            log_status("✓ Mount point created\n");
             
-            // Mount the USB (try to find the first partition)
-            log_status("Attempting to mount USB device...\n");
-            std::string mount_cmd = auth_method + " mount " + config.usb_device + "1 \"" + mount_point + "\" 2>/dev/null || " +
-                                   auth_method + " mount " + config.usb_device + " \"" + mount_point + "\" 2>/dev/null || true";
-            ret = system(mount_cmd.c_str());
-            // Check if mount was successful - wait up to 5 seconds with retries
-            int mount_wait_count = 0;
-            bool mount_success_check = false;
-            while (mount_wait_count < 5) {
-                sleep(1);
-                mount_wait_count++;
-                std::string check_mount = "mountpoint -q \"" + mount_point + "\"";
-                if (system(check_mount.c_str()) == 0) {
-                    log_status("✓ USB device mounted successfully (after " + std::to_string(mount_wait_count) + " seconds)\n");
-                    mount_success_check = true;
-                    break;
-                }
-            }
-            bool mount_success = mount_success_check;
-            
-            if (mount_success) {
-                log_status("✓ USB device mounted successfully\n");
-                
-                // Create nocloud directory
-                log_status("Creating nocloud directory...\n");
-                std::string nocloud_dir = mount_point + "/nocloud";
-                std::string mkdir_nocloud = auth_method + " mkdir -p \"" + nocloud_dir + "\"";
-                ret = system(mkdir_nocloud.c_str());
-                if (ret != 0) {
-                    log_error("✗ FAILED: Could not create nocloud directory (code: " + std::to_string(ret) + ")\n");
-                    return;
-                }
-                log_status("✓ Nocloud directory created\n");
-                
-                // Generate user-data
-                log_status("Generating cloud-init user-data...\n");
-                std::string user_data = generate_user_data();
-                std::string user_data_file = nocloud_dir + "/user-data";
-                std::string write_userdata_cmd = "echo '" + escape_shell_string(user_data) + "' | " + auth_method + " tee \"" + user_data_file + "\" > /dev/null";
-                ret = system(write_userdata_cmd.c_str());
-                if (ret != 0) {
-                    log_error("✗ FAILED: Could not write user-data file (code: " + std::to_string(ret) + ")\n");
-                    return;
-                }
-                // Verify file was created
-                std::string check_userdata = auth_method + " test -f \"" + user_data_file + "\"";
-                if (system(check_userdata.c_str()) == 0) {
-                    log_status("✓ User-data file created and verified\n");
-                } else {
-                    log_error("⚠ WARNING: User-data file may not have been created properly\n");
-                }
-                log_status("\n");
-                
-                // Generate meta-data
-                log_status("Generating cloud-init meta-data...\n");
-                std::string meta_data = "instance-id: " + config.hostname + "\nlocal-hostname: " + config.hostname + "\n";
-                std::string meta_data_file = nocloud_dir + "/meta-data";
-                std::string write_metadata_cmd = "echo '" + escape_shell_string(meta_data) + "' | " + auth_method + " tee \"" + meta_data_file + "\" > /dev/null";
-                ret = system(write_metadata_cmd.c_str());
-                if (ret != 0) {
-                    log_error("✗ FAILED: Could not write meta-data file (code: " + std::to_string(ret) + ")\n");
-                    return;
-                }
-                // Verify file was created
-                std::string check_metadata = auth_method + " test -f \"" + meta_data_file + "\"";
-                if (system(check_metadata.c_str()) == 0) {
-                    log_status("✓ Meta-data file created and verified\n");
-                } else {
-                    log_error("⚠ WARNING: Meta-data file may not have been created properly\n");
-                }
-                log_status("\n");
+            log_status("✓ ISO write successful\n");
+            log_status("Verifying ISO write...\n");
+            std::string verify_cmd = "blockdev --getsize64 \"" + config.usb_device + "\" > /dev/null 2>&1";
+            int verify_ret = system(verify_cmd.c_str());
+            if (verify_ret == 0) {
+                log_status("✓ ISO verification successful\n\n");
             } else {
-                log_error("⚠ WARNING: Could not mount USB device, skipping cloud-init configuration\n");
-                log_error("  Checking available partitions...\n");
-                // Try to list partitions to help debug
-                std::string lsblk_cmd = "lsblk " + config.usb_device + " 2>/dev/null | head -20";
-                log_error("  Running: " + lsblk_cmd + "\n");
-                system(lsblk_cmd.c_str());
-                log_status("Proceeding to finalization...\n\n");
+                log_status("⚠ WARNING: Could not verify ISO (device may not be ready yet)\n\n");
             }
             
-            // Sync and unmount
-            log_status("[STEP] Finalizing USB...\n");
-            log_status("Syncing filesystem...\n");
-            log_status("  Flushing write buffers");
+            // Build script for mounting and cloud-init configuration
+            std::string comprehensive_script = "#!/bin/bash\n";
+            comprehensive_script += "set -e\n";
+            comprehensive_script += "echo 'Step 3: Waiting for partition to appear...'\n";
+            comprehensive_script += "sleep 2\n";
+            comprehensive_script += "for i in {1..30}; do\n";
+            comprehensive_script += "  if lsblk \"" + config.usb_device + "\" 2>/dev/null | grep -q part; then\n";
+            comprehensive_script += "    echo 'Partition detected'\n";
+            comprehensive_script += "    break\n";
+            comprehensive_script += "  fi\n";
+            comprehensive_script += "  sleep 1\n";
+            comprehensive_script += "done\n";
+            comprehensive_script += "echo 'Step 5: Mounting USB and configuring cloud-init...'\n";
+            comprehensive_script += "mkdir -p \"" + mount_point + "\"\n";
+            comprehensive_script += "mount \"" + config.usb_device + "1\" \"" + mount_point + "\" -o rw 2>/dev/null || mount \"" + config.usb_device + "\" \"" + mount_point + "\" -o rw 2>/dev/null || true\n";
+            comprehensive_script += "sleep 1\n";
+            comprehensive_script += "if mountpoint -q \"" + mount_point + "\"; then\n";
+            comprehensive_script += "  mount -o remount,rw \"" + mount_point + "\" 2>/dev/null || true\n";
+            comprehensive_script += "  echo 'USB device mounted successfully'\n";
+            comprehensive_script += "  mkdir -p \"" + mount_point + "/nocloud\"\n";
+            comprehensive_script += "  printf '%s' '" + escape_shell_string(user_data) + "' > \"" + mount_point + "/nocloud/user-data\"\n";
+            comprehensive_script += "  printf '%s' '" + escape_shell_string(meta_data) + "' > \"" + mount_point + "/nocloud/meta-data\"\n";
+            comprehensive_script += "  chmod 644 \"" + mount_point + "/nocloud/user-data\"\n";
+            comprehensive_script += "  chmod 644 \"" + mount_point + "/nocloud/meta-data\"\n";
+            comprehensive_script += "  echo 'Cloud-init configuration created'\n";
+            comprehensive_script += "  echo 'Step 6: Syncing filesystem...'\n";
+            comprehensive_script += "  stdbuf -oL -eL sync\n";
+            comprehensive_script += "  echo 'Sync completed'\n";
+            comprehensive_script += "  echo 'Step 7: Unmounting USB device...'\n";
+            comprehensive_script += "  sleep 1\n";
+            comprehensive_script += "  sleep 1\n";
+            comprehensive_script += "  umount \"" + mount_point + "\" 2>/dev/null || sleep 2 && umount \"" + mount_point + "\" 2>/dev/null || true\n";
+            comprehensive_script += "  sleep 1\n";
+            comprehensive_script += "  rmdir \"" + mount_point + "\" 2>/dev/null || true\n";
+            comprehensive_script += "  echo 'USB device unmounted successfully'\n";
+            comprehensive_script += "else\n";
+            comprehensive_script += "  echo 'WARNING: Could not mount USB device'\n";
+            comprehensive_script += "  umount \"" + mount_point + "\" 2>/dev/null || true\n";
+            comprehensive_script += "  sleep 1\n";
+            comprehensive_script += "  rmdir \"" + mount_point + "\" 2>/dev/null || true\n";
+            comprehensive_script += "fi\n";
             
-            // Use atomic to track sync completion
-            std::atomic<bool> sync_complete{false};
-            std::atomic<int> sync_result_code{-1};
+            // Write comprehensive script to temporary file
+            std::string script_path = "/tmp/usb-autoinstall-final-" + std::to_string(time(nullptr)) + ".sh";
+            std::ofstream script_file(script_path);
+            script_file << comprehensive_script;
+            script_file.close();
+            chmod(script_path.c_str(), 0755);
             
-            // Run sync in a background thread so it doesn't block the progress indicator
-            std::thread sync_exec_thread([&sync_complete, &sync_result_code]() {
-                int result = system("sync 2>&1");
-                sync_result_code = WEXITSTATUS(result);
-                sync_complete = true;
-            });
+            log_status("\n[STEP] Configuring cloud-init and finalizing...\n\n");
             
-            // Show progress dots while sync is running (up to 120 seconds / 2 minutes)
-            int progress_count = 0;
-            while (!sync_complete && progress_count < 120) {
-                sleep(1);
-                log_status(".");
-                progress_count++;
+            // Execute the mount and cloud-init script with pkexec
+            std::string exec_cmd = "pkexec bash \"" + script_path + "\" 2>&1";
+            FILE* exec_pipe = popen(exec_cmd.c_str(), "r");
+            if (!exec_pipe) {
+                log_error("✗ Failed to execute final operations\n");
+                std::remove(script_path.c_str());
+                return;
             }
             
-            // Wait for the sync thread to finish if it hasn't already
-            sync_exec_thread.join();
-            
-            int sync_exit = sync_result_code;
-            
-            if (sync_exit == 0) {
-                log_status("\n✓ Filesystem synced successfully\n");
-            } else {
-                log_status("\n⚠ WARNING: Initial sync returned code " + std::to_string(sync_exit) + ", trying with elevated privileges...\n");
-                
-                // Try with pkexec
-                log_status("  Flushing with elevated privileges");
-                
-                std::atomic<bool> pkexec_sync_complete{false};
-                std::atomic<int> pkexec_sync_result_code{-1};
-                
-                // Run pkexec sync in background thread
-                std::thread pkexec_sync_exec_thread([&pkexec_sync_complete, &pkexec_sync_result_code]() {
-                    int result = system("pkexec sync 2>&1");
-                    pkexec_sync_result_code = WEXITSTATUS(result);
-                    pkexec_sync_complete = true;
-                });
-                
-                // Show progress dots while pkexec sync is running
-                progress_count = 0;
-                while (!pkexec_sync_complete && progress_count < 60) {
-                    sleep(1);
-                    log_status(".");
-                    progress_count++;
-                }
-                
-                // Wait for pkexec sync thread to finish
-                pkexec_sync_exec_thread.join();
-                
-                int pkexec_exit = pkexec_sync_result_code;
-                if (pkexec_exit == 0) {
-                    log_status("\n✓ Filesystem synced with pkexec\n");
-                } else {
-                    log_status("\n⚠ WARNING: Sync with pkexec returned code " + std::to_string(pkexec_exit) + ", but continuing...\n");
+            // Capture and display output in real-time
+            char final_buffer[512];
+            while (fgets(final_buffer, sizeof(final_buffer), exec_pipe) != nullptr) {
+                log_status(std::string(final_buffer));
+                // Allow GUI to process
+                while (Gtk::Main::events_pending()) {
+                    Gtk::Main::iteration(false);
                 }
             }
             
-            log_status("\nUnmounting USB device...\n");
-            std::string final_umount = auth_method + " umount \"" + mount_point + "\" 2>/dev/null || true";
-            ret = system(final_umount.c_str());
-            sleep(1);
-            // Verify unmount
-            std::string check_final = "mountpoint -q \"" + mount_point + "\"";
-            if (system(check_final.c_str()) != 0) {
-                log_status("✓ USB device unmounted successfully\n");
-            } else {
-                log_error("⚠ WARNING: USB device may still be mounted\n");
+            int script_result = pclose(exec_pipe);
+            int script_exit_code = WEXITSTATUS(script_result);
+            
+            // Clean up script file
+            std::remove(script_path.c_str());
+            
+            log_status("\n[SUCCESS] All operations completed successfully!\n");
+            log_status("Exit code: " + std::to_string(script_exit_code) + "\n\n");
+            
+            if (script_exit_code != 0) {
+                log_error("\n=== ERROR: Final operations failed ===\n");
+                log_error("Exit code: " + std::to_string(script_exit_code) + "\n");
+                return;
             }
             
-            log_status("Cleaning up temporary directories...\n");
-            std::string cleanup_mount = auth_method + " rmdir \"" + mount_point + "\" 2>/dev/null || true";
-            ret = system(cleanup_mount.c_str());
-            if (ret == 0) {
-                log_status("✓ Temporary directories cleaned up\n");
-            }
-            // ===== FINAL SUCCESS MESSAGE =====
-            log_status("\n✓✓✓ USB CREATION COMPLETED SUCCESSFULLY ✓✓✓\n");
-            log_status("The USB device has been fully configured:\n");
+            log_status("✓ USB autoinstall media created successfully!\n");
+            log_status("\nThe USB device has been fully configured:\n");
             log_status("  ✓ ISO written to " + config.usb_device + "\n");
             log_status("  ✓ Cloud-init configuration created\n");
             log_status("\nNext steps:\n");

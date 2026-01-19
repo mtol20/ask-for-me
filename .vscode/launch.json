@@ -23,7 +23,7 @@
             "postDebugTask": ""
         },
         {
-            "name": "Run with GDB (Debug Mode)",
+            "name": "Debug with GDB",
             "type": "cppdbg",
             "request": "launch",
             "program": "/home/martin/Downloads/unattended/create-usb-autoinstall",
@@ -31,7 +31,7 @@
             "stopAtEntry": false,
             "cwd": "/home/martin/Downloads/unattended",
             "environment": [],
-            "externalConsole": true,
+            "externalConsole": false,
             "MIMode": "gdb",
             "setupCommands": [
                 {
@@ -39,7 +39,20 @@
                     "text": "-enable-pretty-printing",
                     "ignoreFailures": true
                 }
-            ]
+            ],
+            "sourceLanguages": ["cpp"]
+        },
+        {
+            "name": "Debug with strace (System Calls)",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "/usr/bin/strace",
+            "args": ["-f", "/home/martin/Downloads/unattended/create-usb-autoinstall"],
+            "stopAtEntry": false,
+            "cwd": "/home/martin/Downloads/unattended",
+            "environment": [],
+            "externalConsole": true,
+            "MIMode": "gdb"
         }
     ]
 }

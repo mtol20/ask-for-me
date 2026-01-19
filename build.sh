@@ -28,7 +28,7 @@ fi
 
 # Compile
 echo "Compiling C++ application..."
-g++ -std=c++17 -O3 -o "$OUTPUT_FILE" "$SOURCE_FILE" \
+g++ -std=c++17 -O0 -g -o "$OUTPUT_FILE" "$SOURCE_FILE" \
     `pkg-config --cflags --libs gtkmm-3.0` -lstdc++fs
 
 if [ $? -eq 0 ]; then
